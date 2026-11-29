@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PATH = "$ObsRoot\bin\64bit;$env:PATH"
 $Here = Resolve-Path (Join-Path $PSScriptRoot '..')
 $Out = New-Item -ItemType Directory -Force -Path $Out
 $Out = (Resolve-Path $Out).Path
@@ -21,13 +22,16 @@ python (Join-Path $Here 'tests\make_test_png.py') ramp (Join-Path $Out 'src_dim.
 
 $fails = 0
 function Run-Case([string]$Name, [string[]]$CaseArgs) {
-    $log = Join-Path $Out 'last.log'
-    & $Harness $Stage "obsroot=$ObsRoot" @CaseArgs 2>&1 | Tee-Object -FilePath $log | Out-Null
-    $line = (Get-Content $log | Select-String 'center_rgb=').Line
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "PASS  $Name :: $line"
+    # The harness imports obs.dll at load time, so OBS's bin folder must be on PATH first.
+    $output = & $Harness $Stage "obsroot=$ObsRoot" @CaseArgs 2>&1
+    $code = $LASTEXITCODE
+    $output | ForEach-Object { Write-Host "    $_" }
+    $line = $output | Select-String 'center_rgb=' | Select-Object -First 1
+    $text = if ($line) { $line.Line } else { "no center_rgb output (exit $code)" }
+    if ($code -eq 0) {
+        Write-Host "PASS  $Name :: $text"
     } else {
-        Write-Host "FAIL  $Name :: $line"
+        Write-Host "FAIL  $Name :: $text"
         $script:fails++
     }
 }
