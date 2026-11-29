@@ -156,23 +156,43 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	struct obs_video_info ovi = {0};
-	ovi.graphics_module = graphics;
-	ovi.fps_num = 30;
-	ovi.fps_den = 1;
-	ovi.base_width = W;
-	ovi.base_height = H;
-	ovi.output_width = W;
-	ovi.output_height = H;
-	ovi.output_format = VIDEO_FORMAT_NV12;
-	ovi.colorspace = VIDEO_CS_709;
-	ovi.range = VIDEO_RANGE_PARTIAL;
-	ovi.scale_type = OBS_SCALE_BILINEAR;
-	ovi.adapter = 0;
-	ovi.gpu_conversion = true;
+	/* Try output formats in order. Software renderers (Windows CI runners use WARP)
+	 * may not support GPU color conversion, so fall back to plain RGBA. */
+	static const struct {
+		enum video_format format;
+		bool gpu_conversion;
+	} attempts[] = {
+		{VIDEO_FORMAT_NV12, true},
+		{VIDEO_FORMAT_NV12, false},
+		{VIDEO_FORMAT_I420, false},
+		{VIDEO_FORMAT_RGBA, false},
+	};
 
-	if (obs_reset_video(&ovi) != OBS_VIDEO_SUCCESS) {
-		fprintf(stderr, "obs_reset_video failed (graphics: %s)\n", graphics);
+	bool video_ok = false;
+	for (size_t i = 0; i < sizeof(attempts) / sizeof(attempts[0]) && !video_ok; i++) {
+		struct obs_video_info ovi = {0};
+		ovi.graphics_module = graphics;
+		ovi.fps_num = 30;
+		ovi.fps_den = 1;
+		ovi.base_width = W;
+		ovi.base_height = H;
+		ovi.output_width = W;
+		ovi.output_height = H;
+		ovi.output_format = attempts[i].format;
+		ovi.colorspace = VIDEO_CS_709;
+		ovi.range = VIDEO_RANGE_PARTIAL;
+		ovi.scale_type = OBS_SCALE_BILINEAR;
+		ovi.adapter = 0;
+		ovi.gpu_conversion = attempts[i].gpu_conversion;
+
+		const int rc = obs_reset_video(&ovi);
+		fprintf(stderr, "obs_reset_video format=%d gpu_conversion=%d -> %d\n", (int)attempts[i].format,
+			(int)attempts[i].gpu_conversion, rc);
+		video_ok = (rc == OBS_VIDEO_SUCCESS);
+	}
+
+	if (!video_ok) {
+		fprintf(stderr, "obs_reset_video failed for all formats (graphics: %s)\n", graphics);
 		obs_shutdown();
 		return 1;
 	}
