@@ -1,0 +1,211 @@
+/*
+ * Reference Color Match shader.
+ *
+ * Technique "Draw"      : reference match in CIELAB, then fine-tuning in sRGB.
+ * Technique "Downsample": box-filtered 64x36 copy of the input, used to measure
+ *                         live-frame statistics on the CPU.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+/* Lab statistics. Live frame: src_*; reference photo: ref_*. */
+uniform float3 src_mean;
+uniform float3 src_std;
+uniform float3 ref_mean;
+uniform float3 ref_std;
+uniform float match_amount;
+
+/* Fine tuning. */
+uniform float brightness;
+uniform float contrast;
+uniform float highlights;
+uniform float shadows;
+uniform float black_point;
+uniform float white_point;
+uniform float gamma_exp;
+uniform float saturation;
+uniform float vibrance;
+uniform float temperature;
+uniform float tint;
+
+sampler_state textureSampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData vert_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv;
+	return vert_out;
+}
+
+/* ---------- color space helpers ---------- */
+
+float3 srgb_to_linear(float3 c)
+{
+	float3 low  = c / 12.92;
+	float3 high = pow(max((c + 0.055) / 1.055, float3(0.0, 0.0, 0.0)), float3(2.4, 2.4, 2.4));
+	return lerp(low, high, step(float3(0.04045, 0.04045, 0.04045), c));
+}
+
+float3 linear_to_srgb(float3 c)
+{
+	float3 cl = saturate(c);
+	float3 low  = cl * 12.92;
+	float3 high = 1.055 * pow(cl, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+	return lerp(low, high, step(float3(0.0031308, 0.0031308, 0.0031308), cl));
+}
+
+/* sRGB (0..1) -> CIELAB, D65. Mirrors rgb8_to_lab() in reference_color.c. */
+float3 rgb_to_lab(float3 c)
+{
+	float3 lin = srgb_to_linear(c);
+
+	float X = dot(lin, float3(0.4124564, 0.3575761, 0.1804375)) / 0.95047;
+	float Y = dot(lin, float3(0.2126729, 0.7151522, 0.0721750));
+	float Z = dot(lin, float3(0.0193339, 0.1191920, 0.9503041)) / 1.08883;
+
+	float3 xyz = float3(X, Y, Z);
+	float3 cube_root = pow(max(xyz, float3(1e-6, 1e-6, 1e-6)), float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0));
+	float3 f = lerp(7.787 * xyz + 0.137931, cube_root,
+			step(float3(0.008856, 0.008856, 0.008856), xyz));
+
+	return float3(116.0 * f.y - 16.0, 500.0 * (f.x - f.y), 200.0 * (f.y - f.z));
+}
+
+/* CIELAB -> sRGB (0..1). */
+float3 lab_to_rgb(float3 lab)
+{
+	float fy = (lab.x + 16.0) / 116.0;
+	float fx = fy + lab.y / 500.0;
+	float fz = fy - lab.z / 200.0;
+
+	float3 f = float3(fx, fy, fz);
+	float3 g = lerp((f - 0.137931) / 7.787, f * f * f,
+			step(float3(0.206897, 0.206897, 0.206897), f));
+
+	float X = g.x * 0.95047;
+	float Y = g.y;
+	float Z = g.z * 1.08883;
+
+	float3 lin;
+	lin.r =  3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
+	lin.g = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
+	lin.b =  0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
+
+	return linear_to_srgb(lin);
+}
+
+/* ---------- reference match ---------- */
+
+float3 reference_match(float3 rgb)
+{
+	float3 lab = rgb_to_lab(rgb);
+
+	/* Mean/std transfer on all three channels. L can move by a moderate factor;
+	 * chroma can grow from a neutral source. */
+	float3 ratio = ref_std / max(src_std, float3(0.001, 0.001, 0.001));
+	ratio = clamp(ratio, float3(0.4, 0.0, 0.0), float3(2.5, 3.0, 3.0));
+
+	float3 mapped = (lab - src_mean) * ratio + ref_mean;
+	lab = lerp(lab, mapped, match_amount);
+
+	return lab_to_rgb(lab);
+}
+
+/* ---------- fine tuning ---------- */
+
+float3 apply_tone(float3 rgb)
+{
+	/* Levels. */
+	rgb = (rgb - black_point) / max(white_point - black_point, 0.001);
+
+	/* Brightness and contrast. */
+	rgb += brightness * 0.25;
+	rgb = (rgb - 0.5) * contrast + 0.5;
+
+	/* Highlights and shadows, weighted by luminance. */
+	float l = dot(saturate(rgb), float3(0.2126, 0.7152, 0.0722));
+	float hi_w = smoothstep(0.5, 1.0, l);
+	float sh_w = 1.0 - smoothstep(0.0, 0.5, l);
+	rgb += highlights * 0.3 * hi_w + shadows * 0.3 * sh_w;
+
+	/* Gamma. */
+	rgb = pow(saturate(rgb), float3(gamma_exp, gamma_exp, gamma_exp));
+
+	/* Temperature (blue to orange) and tint (green to magenta). */
+	rgb.r *= 1.0 + temperature * 0.15 + tint * 0.05;
+	rgb.g *= 1.0 - tint * 0.15;
+	rgb.b *= 1.0 - temperature * 0.15 + tint * 0.05;
+
+	/* Saturation, with vibrance boosting low-saturation pixels more. */
+	float3 s = saturate(rgb);
+	float luma = dot(s, float3(0.2126, 0.7152, 0.0722));
+	float chroma = max(max(s.r, s.g), s.b) - min(min(s.r, s.g), s.b);
+	float factor = saturation * (1.0 + vibrance * (1.0 - chroma));
+	rgb = luma + (rgb - luma) * factor;
+
+	return saturate(rgb);
+}
+
+/* ---------- pixel shaders ---------- */
+
+float4 PSReferenceColor(VertData vert_in) : TARGET
+{
+	float4 px = image.Sample(textureSampler, vert_in.uv);
+
+	/* Work on straight (non-premultiplied) color. */
+	float alpha = px.a;
+	float3 rgb = (alpha > 0.0) ? px.rgb / alpha : px.rgb;
+	rgb = saturate(rgb);
+
+	if (match_amount > 0.0)
+		rgb = reference_match(rgb);
+
+	rgb = apply_tone(rgb);
+
+	return float4(rgb * alpha, alpha);
+}
+
+float4 PSDownsample(VertData vert_in) : TARGET
+{
+	/* One output texel covers 1/64 x 1/36 of the input. Average 8x8 taps. */
+	float2 texel = float2(1.0 / 64.0, 1.0 / 36.0);
+	float3 sum = float3(0.0, 0.0, 0.0);
+
+	for (int j = 0; j < 8; j++) {
+		for (int i = 0; i < 8; i++) {
+			float2 off = (float2(float(i), float(j)) + 0.5) / 8.0 - 0.5;
+			sum += image.Sample(textureSampler, vert_in.uv + off * texel).rgb;
+		}
+	}
+
+	return float4(sum / 64.0, 1.0);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSReferenceColor(vert_in);
+	}
+}
+
+technique Downsample
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSDownsample(vert_in);
+	}
+}
