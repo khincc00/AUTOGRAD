@@ -20,10 +20,6 @@ if(NOT EXISTS "${SIMDE_DIR}/simde/x86/sse2.h")
         "  git clone --depth 1 https://github.com/simd-everywhere/simde.git third_party/simde")
 endif()
 
-if(NOT APPLE)
-    message(FATAL_ERROR "This build targets macOS (OBS .plugin bundle).")
-endif()
-
 # obs-config.h includes "obsconfig.h", which OBS normally generates at configure time.
 set(OBS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
 file(WRITE "${OBS_GEN_DIR}/obsconfig.h"
@@ -38,37 +34,77 @@ file(WRITE "${OBS_GEN_DIR}/obsconfig.h"
 
 add_library(obs-reference-color MODULE src/reference_color.c)
 
-set_target_properties(obs-reference-color PROPERTIES
-    C_STANDARD 11
-    PREFIX ""
-    OUTPUT_NAME "obs-reference-color"
-    BUNDLE TRUE
-    BUNDLE_EXTENSION "plugin"
-    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
-)
-
 target_include_directories(obs-reference-color PRIVATE
     "${OBS_SRC_DIR}/libobs"
     "${OBS_GEN_DIR}"
     "${SIMDE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+set_target_properties(obs-reference-color PROPERTIES
+    C_STANDARD 11
+    PREFIX ""
+    OUTPUT_NAME "obs-reference-color"
 )
 
-# libobs is provided by the OBS process at load time, so symbols resolve dynamically.
-target_link_options(obs-reference-color PRIVATE -undefined dynamic_lookup)
-target_link_libraries(obs-reference-color PRIVATE
-    "-framework CoreFoundation"
-    "-framework CoreGraphics"
-    "-framework ImageIO"
-)
+if(APPLE)
+    # ---- macOS: OBS .plugin bundle --------------------------------------
+    set_target_properties(obs-reference-color PROPERTIES
+        BUNDLE TRUE
+        BUNDLE_EXTENSION "plugin"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
+    )
 
-target_compile_options(obs-reference-color PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    # libobs is provided by the OBS process at load time, so symbols resolve dynamically.
+    target_link_options(obs-reference-color PRIVATE -undefined dynamic_lookup)
+    target_link_libraries(obs-reference-color PRIVATE
+        "-framework CoreFoundation"
+        "-framework CoreGraphics"
+        "-framework ImageIO"
+    )
+    target_compile_options(obs-reference-color PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
-# OBS looks for effect files in Contents/Resources of the bundle.
-add_custom_command(TARGET obs-reference-color POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_BUNDLE_DIR:obs-reference-color>/Contents/Resources"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/data/reference_color.effect"
-            "$<TARGET_BUNDLE_DIR:obs-reference-color>/Contents/Resources/reference_color.effect"
-    VERBATIM
-)
+    # OBS looks for effect files in Contents/Resources of the bundle.
+    add_custom_command(TARGET obs-reference-color POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_BUNDLE_DIR:obs-reference-color>/Contents/Resources"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/reference_color.effect"
+                "$<TARGET_BUNDLE_DIR:obs-reference-color>/Contents/Resources/reference_color.effect"
+        VERBATIM
+    )
+
+elseif(WIN32)
+    # ---- Windows: OBS plugin layout <name>/bin/64bit/<name>.dll + <name>/data ----
+    # OBS.exe does not ship libobs.lib, so CI builds it from obs.dll (see .github/workflows).
+    set(OBS_IMPORT_LIB "" CACHE FILEPATH "Import library for obs.dll (obs.lib)")
+    if(NOT OBS_IMPORT_LIB)
+        message(FATAL_ERROR "Set -DOBS_IMPORT_LIB=<path to obs.lib> (import library for OBS 33.0.1 obs.dll)")
+    endif()
+
+    target_link_libraries(obs-reference-color PRIVATE "${OBS_IMPORT_LIB}")
+    target_compile_definitions(obs-reference-color PRIVATE _CRT_SECURE_NO_WARNINGS)
+
+    # Staged layout that the installer copies into %ProgramData%\obs-studio\plugins.
+    set(OBS_PLUGIN_STAGE "${CMAKE_BINARY_DIR}/stage/obs-reference-color")
+    add_custom_command(TARGET obs-reference-color POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_STAGE}/bin/64bit"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_STAGE}/data"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:obs-reference-color>"
+                "${OBS_PLUGIN_STAGE}/bin/64bit/obs-reference-color.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/reference_color.effect"
+                "${OBS_PLUGIN_STAGE}/data/reference_color.effect"
+        VERBATIM
+    )
+
+    # Smoke test: loads OBS 33.0.1 from the official Windows zip and checks rendered pixels.
+    add_executable(smoke_test tests/smoke_test.c)
+    target_include_directories(smoke_test PRIVATE "${OBS_SRC_DIR}/libobs" "${OBS_GEN_DIR}" "${SIMDE_DIR}")
+    target_link_libraries(smoke_test PRIVATE "${OBS_IMPORT_LIB}")
+    target_compile_definitions(smoke_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(smoke_test PROPERTIES C_STANDARD 11)
+
+else()
+    message(FATAL_ERROR "Unsupported platform: build targets macOS (bundle) and Windows (DLL).")
+endif()

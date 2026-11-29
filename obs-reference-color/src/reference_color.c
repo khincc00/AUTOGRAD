@@ -20,9 +20,22 @@
 #include <graphics/vec3.h>
 #include <util/bmem.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wchar.h>
+#endif
+
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -168,35 +181,39 @@ static void compute_lab_stats(const uint8_t *data, uint32_t w, uint32_t h, uint3
 /* Reference photo                                                           */
 /* ------------------------------------------------------------------------- */
 
-static bool load_reference_stats(struct rc_filter *f, const char *path)
-{
-	if (!path || !*path)
-		return false;
+/*
+ * Decodes the reference photo and returns a downscaled RGBA8 buffer (stride
+ * w * 4, alpha 255). Returns NULL on failure. Caller frees with bfree().
+ */
+#if defined(__APPLE__)
 
+/* macOS: ImageIO decodes JPEG, PNG, HEIC, TIFF, BMP and WebP, and applies color profiles. */
+static uint8_t *read_reference_rgba(const char *path, uint32_t *out_w, uint32_t *out_h)
+{
 	CFStringRef cf_path = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
 	if (!cf_path)
-		return false;
+		return NULL;
 
 	CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, cf_path, kCFURLPOSIXPathStyle, false);
 	CFRelease(cf_path);
 	if (!url)
-		return false;
+		return NULL;
 
 	CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
 	CFRelease(url);
 	if (!src)
-		return false;
+		return NULL;
 
 	CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, NULL);
 	CFRelease(src);
 	if (!image)
-		return false;
+		return NULL;
 
 	const size_t iw = CGImageGetWidth(image);
 	const size_t ih = CGImageGetHeight(image);
 	if (iw == 0 || ih == 0) {
 		CGImageRelease(image);
-		return false;
+		return NULL;
 	}
 
 	const double scale = fmin(1.0, (double)REF_MAX_EDGE / (double)(iw > ih ? iw : ih));
@@ -209,21 +226,116 @@ static bool load_reference_stats(struct rc_filter *f, const char *path)
 						 kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
 	CGColorSpaceRelease(cs);
 
-	bool ok = false;
 	if (ctx) {
 		CGRect rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
 		CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
 		CGContextFillRect(ctx, rect);
 		CGContextDrawImage(ctx, rect, image);
 		CGContextRelease(ctx);
-
-		compute_lab_stats(buf, (uint32_t)w, (uint32_t)h, (uint32_t)(w * 4), f->ref_mean, f->ref_std);
-		ok = true;
+	} else {
+		bfree(buf);
+		buf = NULL;
 	}
 
-	bfree(buf);
 	CGImageRelease(image);
-	return ok;
+	if (buf) {
+		*out_w = (uint32_t)w;
+		*out_h = (uint32_t)h;
+	}
+	return buf;
+}
+
+#else
+
+/* Windows and other platforms: stb_image (public domain) decodes JPEG, PNG, BMP, TGA, GIF and PSD.
+ * HEIC and WebP are not supported on this path. */
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_STDIO
+#include "vendor/stb_image.h"
+
+static uint8_t *read_reference_rgba(const char *path, uint32_t *out_w, uint32_t *out_h)
+{
+#if defined(_WIN32)
+	/* Paths arrive as UTF-8; Windows file APIs need UTF-16. */
+	const int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+	if (wlen <= 0)
+		return NULL;
+	wchar_t *wpath = bmalloc(sizeof(wchar_t) * (size_t)wlen);
+	MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
+	FILE *fp = _wfopen(wpath, L"rb");
+	bfree(wpath);
+#else
+	FILE *fp = fopen(path, "rb");
+#endif
+	if (!fp)
+		return NULL;
+
+	fseek(fp, 0, SEEK_END);
+	const long size = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (size <= 0) {
+		fclose(fp);
+		return NULL;
+	}
+
+	uint8_t *file = bmalloc((size_t)size);
+	const size_t got = fread(file, 1, (size_t)size, fp);
+	fclose(fp);
+	if (got != (size_t)size) {
+		bfree(file);
+		return NULL;
+	}
+
+	int iw = 0, ih = 0, comp = 0;
+	uint8_t *img = stbi_load_from_memory(file, (int)size, &iw, &ih, &comp, 3);
+	bfree(file);
+	if (!img)
+		return NULL;
+	if (iw <= 0 || ih <= 0) {
+		stbi_image_free(img);
+		return NULL;
+	}
+
+	const double scale = fmin(1.0, (double)REF_MAX_EDGE / (double)(iw > ih ? iw : ih));
+	const uint32_t w = (uint32_t)fmax(1.0, round((double)iw * scale));
+	const uint32_t h = (uint32_t)fmax(1.0, round((double)ih * scale));
+
+	/* Nearest-neighbour downscale to the working size. */
+	uint8_t *buf = bzalloc((size_t)w * h * 4);
+	for (uint32_t y = 0; y < h; y++) {
+		const int sy = (int)(((double)y + 0.5) * ih / h);
+		for (uint32_t x = 0; x < w; x++) {
+			const int sx = (int)(((double)x + 0.5) * iw / w);
+			const uint8_t *src = img + ((size_t)sy * iw + sx) * 3;
+			uint8_t *dst = buf + ((size_t)y * w + x) * 4;
+			dst[0] = src[0];
+			dst[1] = src[1];
+			dst[2] = src[2];
+			dst[3] = 255;
+		}
+	}
+
+	stbi_image_free(img);
+	*out_w = w;
+	*out_h = h;
+	return buf;
+}
+
+#endif
+
+static bool load_reference_stats(struct rc_filter *f, const char *path)
+{
+	if (!path || !*path)
+		return false;
+
+	uint32_t w = 0, h = 0;
+	uint8_t *buf = read_reference_rgba(path, &w, &h);
+	if (!buf)
+		return false;
+
+	compute_lab_stats(buf, w, h, w * 4, f->ref_mean, f->ref_std);
+	bfree(buf);
+	return true;
 }
 
 /* ------------------------------------------------------------------------- */

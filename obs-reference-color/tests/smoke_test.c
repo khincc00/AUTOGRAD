@@ -1,13 +1,18 @@
 /*
  * Headless smoke test for the Reference Color Match filter.
  *
- * Loads libobs from OBS.app, opens this plugin and OBS's image-source plugin,
- * applies the filter to a source, and checks the rendered center pixel.
+ * Loads libobs from an OBS 33.0.1 install, opens this plugin and OBS's
+ * image-source plugin, applies the filter to a source, and checks the rendered
+ * center pixel.
  *
  * Usage:
- *   smoke_test <plugin-bundle> [key=value ...]
- *     ref=<image|->        reference image, or none
- *     src=<image|->       source image, or a solid blue color source
+ *   smoke_test <plugin-location> [obsroot=<dir>] [key=value ...]
+ *     plugin-location     macOS: the obs-reference-color.plugin bundle
+ *                         Windows: the staged folder (contains bin\64bit and data)
+ *     obsroot=<dir>       OBS install root (default: /Applications/OBS.app on macOS;
+ *                         required on Windows, e.g. the extracted OBS zip)
+ *     ref=<image|->      reference image, or none
+ *     src=<image|->      source image, or a solid blue color source
  *     brightness=<int>    filter brightness (-100..100)
  *     saturation=<int>    filter saturation (0..200, 100 = neutral)
  *     temperature=<int>   filter temperature (-100..100)
@@ -25,16 +30,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define OBS_APP "/Applications/OBS.app"
-#define OBS_FRAMEWORK_RES OBS_APP "/Contents/Frameworks/libobs.framework/Versions/A/Resources/"
-#define IMAGE_SOURCE_BUNDLE OBS_APP "/Contents/PlugIns/image-source.plugin"
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#define SEP "\\"
+#define DEFAULT_OBS_ROOT ""
+#else
+#define SEP "/"
+#define DEFAULT_OBS_ROOT "/Applications/OBS.app"
+#endif
 
 #define W 1280
 #define H 720
 
 static volatile int g_frames = 0;
 static uint8_t g_center[4];
-
 static float g_probe = 0.5f;
 
 static void on_frame(void *param, struct video_data *frame)
@@ -46,12 +61,8 @@ static void on_frame(void *param, struct video_data *frame)
 	g_frames++;
 }
 
-static bool open_bundle(const char *bundle, const char *name)
+static bool open_module(const char *bin, const char *data)
 {
-	char bin[1024], data[1024];
-	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/%s", bundle, name);
-	snprintf(data, sizeof(data), "%s/Contents/Resources", bundle);
-
 	obs_module_t *mod = NULL;
 	int code = obs_open_module(&mod, bin, data);
 	if (code != MODULE_SUCCESS) {
@@ -71,13 +82,53 @@ static const char *opt(const char *key, const char *def, int argc, char **argv)
 	return def;
 }
 
+/* Locates OBS's libraries and resources, and this plugin's binary and data, for the current platform. */
+static bool load_modules(const char *root, const char *plugin, char *graphics, size_t graphics_size)
+{
+	char bin[1024], data[1024], res[1024];
+
+#if defined(_WIN32)
+	char dll_dir[1024];
+	snprintf(dll_dir, sizeof(dll_dir), "%s" SEP "bin" SEP "64bit", root);
+	SetDllDirectoryA(dll_dir);
+
+	snprintf(res, sizeof(res), "%s" SEP "data" SEP "libobs" SEP, root);
+	snprintf(graphics, graphics_size, "%s" SEP "bin" SEP "64bit" SEP "libobs-d3d11.dll", root);
+	snprintf(bin, sizeof(bin), "%s" SEP "core" SEP "image-source" SEP "image-source.dll", root);
+	snprintf(data, sizeof(data), "%s" SEP "core" SEP "image-source" SEP "data", root);
+	obs_add_data_path(res);
+	if (!open_module(bin, data))
+		return false;
+
+	snprintf(bin, sizeof(bin), "%s" SEP "bin" SEP "64bit" SEP "obs-reference-color.dll", plugin);
+	snprintf(data, sizeof(data), "%s" SEP "data", plugin);
+	return open_module(bin, data);
+#else
+	snprintf(res, sizeof(res), "%s/Contents/Frameworks/libobs.framework/Versions/A/Resources/", root);
+	snprintf(graphics, graphics_size, "%s/Contents/Frameworks/libobs-metal.dylib", root);
+	obs_add_data_path(res);
+
+	snprintf(bin, sizeof(bin), "%s/Contents/PlugIns/image-source.plugin/Contents/MacOS/image-source", root);
+	snprintf(data, sizeof(data), "%s/Contents/PlugIns/image-source.plugin/Contents/Resources", root);
+	if (!open_module(bin, data))
+		return false;
+
+	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/obs-reference-color", plugin);
+	snprintf(data, sizeof(data), "%s/Contents/Resources", plugin);
+	return open_module(bin, data);
+#endif
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s <plugin-bundle> [ref= src= brightness= saturation= temperature= probe= expect= tol=]\n", argv[0]);
+		fprintf(stderr,
+			"usage: %s <plugin-location> [obsroot= ref= src= brightness= saturation= temperature= probe= expect= tol=]\n",
+			argv[0]);
 		return 2;
 	}
-	const char *plugin_bundle = argv[1];
+	const char *plugin = argv[1];
+	const char *root = opt("obsroot", DEFAULT_OBS_ROOT, argc, argv);
 	const char *ref = opt("ref", "-", argc, argv);
 	const char *src = opt("src", "-", argc, argv);
 	const int brightness = atoi(opt("brightness", "0", argc, argv));
@@ -87,16 +138,26 @@ int main(int argc, char **argv)
 	const float probe = (float)atof(opt("probe", "0.5", argc, argv));
 	const int tol = atoi(opt("tol", "4", argc, argv));
 
+	if (!root[0]) {
+		fprintf(stderr, "obsroot=<dir> is required on this platform\n");
+		return 2;
+	}
+
 	g_probe = probe;
-	obs_add_data_path(OBS_FRAMEWORK_RES);
 
 	if (!obs_startup("en-US", NULL, NULL)) {
 		fprintf(stderr, "obs_startup failed\n");
 		return 1;
 	}
 
+	char graphics[1024];
+	if (!load_modules(root, plugin, graphics, sizeof(graphics))) {
+		obs_shutdown();
+		return 1;
+	}
+
 	struct obs_video_info ovi = {0};
-	ovi.graphics_module = OBS_APP "/Contents/Frameworks/libobs-metal.dylib";
+	ovi.graphics_module = graphics;
 	ovi.fps_num = 30;
 	ovi.fps_den = 1;
 	ovi.base_width = W;
@@ -111,12 +172,7 @@ int main(int argc, char **argv)
 	ovi.gpu_conversion = true;
 
 	if (obs_reset_video(&ovi) != OBS_VIDEO_SUCCESS) {
-		fprintf(stderr, "obs_reset_video failed\n");
-		obs_shutdown();
-		return 1;
-	}
-
-	if (!open_bundle(IMAGE_SOURCE_BUNDLE, "image-source") || !open_bundle(plugin_bundle, "obs-reference-color")) {
+		fprintf(stderr, "obs_reset_video failed (graphics: %s)\n", graphics);
 		obs_shutdown();
 		return 1;
 	}

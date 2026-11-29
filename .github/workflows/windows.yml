@@ -1,0 +1,123 @@
+name: Windows build
+
+on:
+  push:
+    paths:
+      - "obs-reference-color/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build, test, and package (Windows x64)
+    runs-on: windows-2022
+    env:
+      OBS_VERSION: "33.0.1"
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: obs-reference-color
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch OBS headers and simde
+        run: |
+          git clone --depth 1 --branch $env:OBS_VERSION https://github.com/obsproject/obs-studio.git third_party/obs-studio
+          git clone --depth 1 https://github.com/simd-everywhere/simde.git third_party/simde
+
+      - name: Download OBS runtime (official Windows zip)
+        run: |
+          $url = "https://github.com/obsproject/obs-studio/releases/download/$env:OBS_VERSION/OBS-Studio-$env:OBS_VERSION-Windows-x64.zip"
+          Invoke-WebRequest -Uri $url -OutFile obs-win64.zip
+          Expand-Archive -Path obs-win64.zip -DestinationPath obs-runtime
+          if (-not (Test-Path obs-runtime\bin\64bit\obs.dll)) { throw "obs.dll not found in OBS zip" }
+
+      - name: Create obs.lib from obs.dll exports
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          dumpbin /exports obs-runtime\bin\64bit\obs.dll | Out-File -Encoding ascii exports.txt
+          $names = Get-Content exports.txt | ForEach-Object {
+              if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)\s*$') { $Matches[1] }
+          }
+          if ($names.Count -lt 100) { throw "Only $($names.Count) exports parsed from obs.dll" }
+          "LIBRARY obs" | Out-File -Encoding ascii obs.def
+          "EXPORTS" | Add-Content -Encoding ascii obs.def
+          $names | Add-Content -Encoding ascii obs.def
+          lib /def:obs.def /out:obs.lib /machine:x64
+          if (-not (Test-Path obs.lib)) { throw "lib.exe did not produce obs.lib" }
+          Write-Host "obs.lib created from $($names.Count) exports"
+
+      - name: Configure and build plugin and smoke test
+        run: |
+          $lib = (Resolve-Path obs.lib).Path
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOBS_IMPORT_LIB="$lib"
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+
+      - name: Verify plugin exports
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $dll = "build\stage\obs-reference-color\bin\64bit\obs-reference-color.dll"
+          if (-not (Test-Path $dll)) { throw "plugin DLL not staged" }
+          $exports = dumpbin /exports $dll | Out-String
+          foreach ($sym in @("obs_module_load", "obs_module_description")) {
+              if ($exports -notmatch $sym) { throw "missing export: $sym" }
+          }
+          Write-Host "plugin exports OK"
+
+      - name: Run smoke tests against OBS 33.0.1
+        run: |
+          $obsRoot = (Resolve-Path obs-runtime).Path
+          $stage = (Resolve-Path build\stage\obs-reference-color).Path
+          $harness = (Resolve-Path build\Release\smoke_test.exe).Path
+          & .\tests\run_smoke_test.ps1 -ObsRoot $obsRoot -Stage $stage -Harness $harness
+          if ($LASTEXITCODE -ne 0) { throw "smoke tests failed" }
+
+      - name: Build installer (Inno Setup)
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc installer\ReferenceColorMatch.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path dist\ReferenceColorMatch-Setup-win64.exe)) { throw "installer not created" }
+
+      - name: Test installer silently (install, check, uninstall)
+        run: |
+          $setup = (Resolve-Path dist\ReferenceColorMatch-Setup-win64.exe).Path
+          $target = "$env:ProgramData\obs-studio\plugins\obs-reference-color"
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $dll = Join-Path $target 'bin\64bit\obs-reference-color.dll'
+          $fx = Join-Path $target 'data\reference_color.effect'
+          if (-not (Test-Path $dll)) { throw "DLL not installed at $dll" }
+          if (-not (Test-Path $fx)) { throw "effect not installed at $fx" }
+          Write-Host "installed: $dll"
+          $uninstaller = Join-Path $target 'unins000.exe'
+          Start-Process -Wait -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if (Test-Path $dll) { throw "DLL still present after uninstall" }
+          Write-Host "install and uninstall OK"
+
+      - name: Package staged plugin (zip)
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build\stage\obs-reference-color\* -DestinationPath dist\ReferenceColorMatch-win64-portable.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-color-match-windows
+          path: |
+            obs-reference-color/dist/ReferenceColorMatch-Setup-win64.exe
+            obs-reference-color/dist/ReferenceColorMatch-win64-portable.zip
+          if-no-files-found: error

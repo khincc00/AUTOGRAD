@@ -1,0 +1,7 @@
+Reference Color Match sudah terpasang.
+
+1. Restart OBS Studio (jika sedang terbuka).
+2. Pilih sumber, lalu Source > Filters > + > Reference Color Match.
+3. Pilih gambar referensi di "Reference image".
+
+Didukung format referensi: JPG, PNG, BMP, TGA, GIF, PSD.
