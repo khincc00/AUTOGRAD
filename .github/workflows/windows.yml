@@ -44,11 +44,15 @@ jobs:
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
 
-          dumpbin /exports obs-runtime\bin\64bit\obs.dll | Out-File -Encoding ascii exports.txt
-          $names = Get-Content exports.txt | ForEach-Object {
-              if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)\s*$') { $Matches[1] }
-          }
-          if ($names.Count -lt 100) { throw "Only $($names.Count) exports parsed from obs.dll" }
+          if (-not (Get-Command dumpbin -ErrorAction SilentlyContinue)) { throw "dumpbin not on PATH" }
+          $dump = @(dumpbin /exports obs-runtime\bin\64bit\obs.dll)
+          $dump | Set-Content -Encoding ascii exports.txt
+          Write-Host "dumpbin produced $($dump.Count) lines; first lines:"
+          $dump | Select-Object -First 30 | ForEach-Object { Write-Host "  | $_" }
+          $names = @($dump | ForEach-Object {
+              if ($_ -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)') { $Matches[1] }
+          })
+          if ($names.Count -lt 100) { throw "Only $($names.Count) exports parsed from obs.dll (see dumpbin lines above)" }
           "LIBRARY obs" | Out-File -Encoding ascii obs.def
           "EXPORTS" | Add-Content -Encoding ascii obs.def
           $names | Add-Content -Encoding ascii obs.def
