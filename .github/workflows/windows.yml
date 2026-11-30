@@ -74,7 +74,7 @@ jobs:
           $vsPath = & $vswhere -latest -products * -property installationPath
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          $dll = "build\stage\obs-reference-color\bin\64bit\obs-reference-color.dll"
+          $dll = "build\stage\obs-reference-color\obs-reference-color.dll"
           if (-not (Test-Path $dll)) { throw "plugin DLL not staged" }
           $exports = dumpbin /exports $dll | Out-String
           foreach ($sym in @("obs_module_load", "obs_module_description")) {
@@ -117,7 +117,7 @@ jobs:
           $setup = (Resolve-Path dist\ReferenceColorMatch-Setup-win64.exe).Path
           $target = "$env:ProgramData\obs-studio\plugins\obs-reference-color"
           Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          $dll = Join-Path $target 'bin\64bit\obs-reference-color.dll'
+          $dll = Join-Path $target 'obs-reference-color.dll'
           $fx = Join-Path $target 'data\reference_color.effect'
           if (-not (Test-Path $dll)) { throw "DLL not installed at $dll" }
           if (-not (Test-Path $fx)) { throw "effect not installed at $fx" }
