@@ -41,6 +41,22 @@ git clone --depth 1 https://github.com/simd-everywhere/simde.git third_party/sim
 
 Setelah itu restart OBS, lalu tambahkan filter di **Source → Filters → + → Reference Color Match**.
 
+## Windows
+
+Installer dibuat otomatis oleh GitHub Actions (`.github/workflows/windows.yml`), tidak perlu PC Windows untuk build.
+
+1. Buka tab **Actions** di repo, pilih run terbaru **Windows build**.
+2. Unduh artifact **reference-color-match-windows**:
+   - `ReferenceColorMatch-Setup-win64.exe`: installer (meminta izin admin, memasang ke `%ProgramData%\obs-studio\plugins\obs-reference-color\`).
+   - `ReferenceColorMatch-win64-portable.zip`: isi plugin saja, untuk dipasang manual.
+3. Jalankan installer, lalu restart OBS dan tambahkan filter **Reference Color Match**.
+
+Yang diverifikasi di CI: build DLL, export plugin, decode gambar referensi (stb_image dan path UTF-8), pembuatan installer, serta install dan uninstall secara silent.
+
+Batasan Windows:
+- Format referensi di Windows: JPG, PNG, BMP, TGA, GIF, PSD. HEIC dan WebP tidak didukung di Windows.
+- Smoke test pixel (`tests\run_smoke_test.ps1`) belum lulus di CI, karena runner GitHub tidak punya GPU dan OBS 33.0.1 gagal inisialisasi video di adapter software. Perlu dijalankan di PC Windows dengan GPU dan OBS terpasang.
+
 ## Uji
 
 ```bash
@@ -63,6 +79,8 @@ Menjalankan libobs dari OBS.app secara headless dan memeriksa piksel frame untuk
 src/reference_color.c        Logika filter (pengukuran, settings, render)
 data/reference_color.effect  Shader (match CIELAB + fine tuning)
 cmake/Info.plist.in          Metadata bundle macOS
-scripts/                     build.sh dan install.sh
-tests/                       Smoke test headless (7 kasus)
+scripts/                     build.sh, install.sh, package_mac.sh
+installer/                   Skrip Inno Setup untuk Windows
+.github/workflows/           CI Windows (build, test, installer)
+tests/                       Smoke test headless (7 kasus) dan decode test referensi
 ```
