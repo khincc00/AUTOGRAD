@@ -41,6 +41,21 @@ git clone --depth 1 https://github.com/simd-everywhere/simde.git third_party/sim
 
 Setelah itu restart OBS, lalu tambahkan filter di **Source → Filters → + → Reference Color Match**.
 
+## Versi Lua (satu file, Windows dan macOS)
+
+`lua/reference_color.lua` adalah versi script OBS dari filter yang sama. Tidak ada DLL dan tidak perlu installer, jadi satu file ini berlaku untuk Windows dan macOS.
+
+1. Salin `reference_color.lua` ke folder mana pun.
+2. Di OBS buka **Tools → Scripts → +**, lalu pilih file itu.
+3. Tambahkan filter di **Source → Filters → + → Reference Color Match (Lua)**.
+
+Perbedaannya:
+- Versi Lua memakai id filter `reference_color_lua`, jadi bisa dipasang berdampingan dengan versi C tanpa bentrok.
+- Statistik dihitung di GPU, dengan pendekatan sampling yang berbeda dari versi C. Hasil uji sintetis sama, tetapi hasil di foto kamera asli perlu dicek langsung.
+- Script harus dibuka lagi di **Tools → Scripts** setiap kali OBS dijalankan, kecuali sudah ada di daftar.
+- Format referensi mengikuti loader gambar OBS (JPG, PNG, BMP, TGA, GIF, PSD). HEIC dan WebP tidak didukung.
+- Diuji headless di macOS dengan OBS 33.0.1 (`tests/run_smoke_test.sh`, bagian Lua). Belum diuji di Windows.
+
 ## Windows
 
 Installer dibuat otomatis oleh GitHub Actions (`.github/workflows/windows.yml`), tidak perlu PC Windows untuk build.
@@ -77,6 +92,7 @@ Menjalankan libobs dari OBS.app secara headless dan memeriksa piksel frame untuk
 
 ```
 src/reference_color.c        Logika filter (pengukuran, settings, render)
+lua/reference_color.lua      Versi script Lua (satu file, tanpa DLL)
 data/reference_color.effect  Shader (match CIELAB + fine tuning)
 cmake/Info.plist.in          Metadata bundle macOS
 scripts/                     build.sh, install.sh, package_mac.sh

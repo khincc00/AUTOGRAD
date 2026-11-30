@@ -41,12 +41,70 @@
 #define SEP "\\"
 #define DEFAULT_OBS_ROOT ""
 #else
+#include <dlfcn.h>
 #define SEP "/"
 #define DEFAULT_OBS_ROOT "/Applications/OBS.app"
 #endif
 
 #define W 1280
 #define H 720
+
+/* Lua mode: the plugin argument is a .lua script instead of the plugin bundle/folder. */
+static bool is_lua_script(const char *path)
+{
+	const size_t n = strlen(path);
+	return n > 4 && strcmp(path + n - 4, ".lua") == 0;
+}
+
+typedef void (*scripting_set_module_fn)(obs_module_t *);
+typedef bool (*scripting_load_fn)(void);
+typedef void *(*script_create_fn)(const char *, obs_data_t *);
+
+/* Loads OBS's Lua scripting module from the OBS install, then runs the script. */
+static bool load_lua_script(const char *root, const char *script)
+{
+	char path[1024];
+	scripting_set_module_fn set_module;
+	scripting_load_fn load;
+	script_create_fn create;
+
+#if defined(_WIN32)
+	snprintf(path, sizeof(path), "%s" SEP "bin" SEP "64bit" SEP "obs-scripting.dll", root);
+	HMODULE h = LoadLibraryA(path);
+	if (!h) {
+		fprintf(stderr, "LoadLibrary failed: %s\n", path);
+		return false;
+	}
+	set_module = (scripting_set_module_fn)GetProcAddress(h, "obs_scripting_set_module");
+	load = (scripting_load_fn)GetProcAddress(h, "obs_scripting_load");
+	create = (script_create_fn)GetProcAddress(h, "obs_script_create");
+#else
+	snprintf(path, sizeof(path), "%s/Contents/Frameworks/obs-scripting.dylib", root);
+	void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+	if (!h) {
+		fprintf(stderr, "dlopen failed: %s\n", dlerror());
+		return false;
+	}
+	set_module = (scripting_set_module_fn)dlsym(h, "obs_scripting_set_module");
+	load = (scripting_load_fn)dlsym(h, "obs_scripting_load");
+	create = (script_create_fn)dlsym(h, "obs_script_create");
+#endif
+	if (!set_module || !load || !create) {
+		fprintf(stderr, "obs-scripting exports not found\n");
+		return false;
+	}
+
+	set_module(NULL);
+	if (!load()) {
+		fprintf(stderr, "obs_scripting_load failed\n");
+		return false;
+	}
+	if (!create(script, NULL)) {
+		fprintf(stderr, "obs_script_create failed: %s\n", script);
+		return false;
+	}
+	return true;
+}
 
 static volatile int g_frames = 0;
 static uint8_t g_center[4];
@@ -100,6 +158,8 @@ static bool load_modules(const char *root, const char *plugin, char *graphics, s
 	if (!open_module(bin, data))
 		return false;
 
+	if (is_lua_script(plugin))
+		return load_lua_script(root, plugin);
 	snprintf(bin, sizeof(bin), "%s" SEP "obs-reference-color.dll", plugin);
 	snprintf(data, sizeof(data), "%s" SEP "data", plugin);
 	return open_module(bin, data);
@@ -113,6 +173,8 @@ static bool load_modules(const char *root, const char *plugin, char *graphics, s
 	if (!open_module(bin, data))
 		return false;
 
+	if (is_lua_script(plugin))
+		return load_lua_script(root, plugin);
 	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/obs-reference-color", plugin);
 	snprintf(data, sizeof(data), "%s/Contents/Resources", plugin);
 	return open_module(bin, data);
@@ -231,7 +293,8 @@ int main(int argc, char **argv)
 	obs_data_set_int(fs, "brightness", brightness);
 	obs_data_set_int(fs, "saturation", saturation);
 	obs_data_set_int(fs, "temperature", temperature);
-	obs_source_t *filter = obs_source_create("reference_color_filter", "test-filter", fs, NULL);
+	const char *filter_id = is_lua_script(plugin) ? "reference_color_lua" : "reference_color_filter";
+	obs_source_t *filter = obs_source_create(filter_id, "test-filter", fs, NULL);
 	obs_data_release(fs);
 
 	if (!filter) {
