@@ -9,7 +9,7 @@ AppId={{06268879-D9A0-4BB8-B089-F137D86CF4B7}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Reference Color Match
-; OBS loads plugins from %ProgramData%\obs-studio\plugins\<plugin>\bin\64bit and \data.
+; OBS 33+ loads plugins from %ProgramData%\obs-studio\plugins\<plugin>\<plugin>.dll and \data (new format).
 DefaultDirName={commonappdata}\obs-studio\plugins\obs-reference-color
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -26,5 +26,5 @@ UninstallDisplayName={#AppName} (OBS filter)
 InfoAfterFile=AFTER-INSTALL.txt
 
 [Files]
-Source: "..\build\stage\obs-reference-color\bin\64bit\obs-reference-color.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
+Source: "..\build\stage\obs-reference-color\obs-reference-color.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\stage\obs-reference-color\data\reference_color.effect"; DestDir: "{app}\data"; Flags: ignoreversion

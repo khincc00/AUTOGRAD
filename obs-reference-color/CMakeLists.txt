@@ -74,7 +74,7 @@ if(APPLE)
     )
 
 elseif(WIN32)
-    # ---- Windows: OBS plugin layout <name>/bin/64bit/<name>.dll + <name>/data ----
+    # ---- Windows: OBS 33+ plugin layout <name>/<name>.dll + <name>/data ----
     # OBS.exe does not ship libobs.lib, so CI builds it from obs.dll (see .github/workflows).
     set(OBS_IMPORT_LIB "" CACHE FILEPATH "Import library for obs.dll (obs.lib)")
     if(NOT OBS_IMPORT_LIB)
@@ -84,14 +84,14 @@ elseif(WIN32)
     target_link_libraries(obs-reference-color PRIVATE "${OBS_IMPORT_LIB}")
     target_compile_definitions(obs-reference-color PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-    # Staged layout that the installer copies into %ProgramData%\obs-studio\plugins.
+    # Staged layout that the installer copies into %ProgramData%\obs-studio\plugins\obs-reference-color.
+    # This is OBS 33+ "new format": the DLL sits directly in the plugin folder, next to data\.
     set(OBS_PLUGIN_STAGE "${CMAKE_BINARY_DIR}/stage/obs-reference-color")
     add_custom_command(TARGET obs-reference-color POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_STAGE}/bin/64bit"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_STAGE}/data"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:obs-reference-color>"
-                "${OBS_PLUGIN_STAGE}/bin/64bit/obs-reference-color.dll"
+                "${OBS_PLUGIN_STAGE}/obs-reference-color.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/reference_color.effect"
                 "${OBS_PLUGIN_STAGE}/data/reference_color.effect"

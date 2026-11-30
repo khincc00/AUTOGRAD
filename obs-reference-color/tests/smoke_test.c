@@ -8,7 +8,7 @@
  * Usage:
  *   smoke_test <plugin-location> [obsroot=<dir>] [key=value ...]
  *     plugin-location     macOS: the obs-reference-color.plugin bundle
- *                         Windows: the staged folder (contains bin\64bit and data)
+ *                         Windows: the staged folder (contains the DLL and data)
  *     obsroot=<dir>       OBS install root (default: /Applications/OBS.app on macOS;
  *                         required on Windows, e.g. the extracted OBS zip)
  *     ref=<image|->      reference image, or none
@@ -100,7 +100,7 @@ static bool load_modules(const char *root, const char *plugin, char *graphics, s
 	if (!open_module(bin, data))
 		return false;
 
-	snprintf(bin, sizeof(bin), "%s" SEP "bin" SEP "64bit" SEP "obs-reference-color.dll", plugin);
+	snprintf(bin, sizeof(bin), "%s" SEP "obs-reference-color.dll", plugin);
 	snprintf(data, sizeof(data), "%s" SEP "data", plugin);
 	return open_module(bin, data);
 #else
