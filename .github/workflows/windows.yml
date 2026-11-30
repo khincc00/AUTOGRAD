@@ -82,6 +82,15 @@ jobs:
           }
           Write-Host "plugin exports OK"
 
+      - name: Reference decode test (stb_image, UTF-8 path, no GPU)
+        run: |
+          $dir = Join-Path build ('decode_uni_' + [char]0x00FC)
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $png = Join-Path $dir 'ref_orange.png'
+          python tests\make_test_png.py solid $png 64 64 200 120 60
+          & build\Release\ref_decode_test.exe $png 200,120,60
+          if ($LASTEXITCODE -ne 0) { throw "reference decode test failed" }
+
       # Experimental: OBS video init fails on GitHub's software-only adapter (WARP).
       # The pixel tests need a real GPU (run them on a Windows PC with OBS installed).
       - name: Runtime smoke tests (experimental, needs a real GPU)

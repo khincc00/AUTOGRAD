@@ -105,6 +105,13 @@ elseif(WIN32)
     target_compile_definitions(smoke_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     set_target_properties(smoke_test PROPERTIES C_STANDARD 11)
 
+    # GPU-free decode test: runs the plugin's own reference loader (stb_image + UTF-8 paths).
+    add_executable(ref_decode_test tests/ref_decode_test.c)
+    target_include_directories(ref_decode_test PRIVATE "${OBS_SRC_DIR}/libobs" "${OBS_GEN_DIR}" "${SIMDE_DIR}")
+    target_link_libraries(ref_decode_test PRIVATE "${OBS_IMPORT_LIB}")
+    target_compile_definitions(ref_decode_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(ref_decode_test PROPERTIES C_STANDARD 11)
+
 else()
     message(FATAL_ERROR "Unsupported platform: build targets macOS (bundle) and Windows (DLL).")
 endif()
