@@ -88,6 +88,8 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           $png = Join-Path $dir 'ref_orange.png'
           python tests\make_test_png.py solid $png 64 64 200 120 60
+          # The test links obs.dll, so OBS's bin folder must be on PATH.
+          $env:PATH = "$((Resolve-Path obs-runtime).Path)\bin\64bit;$env:PATH"
           & build\Release\ref_decode_test.exe $png 200,120,60
           if ($LASTEXITCODE -ne 0) { throw "reference decode test failed" }
 
